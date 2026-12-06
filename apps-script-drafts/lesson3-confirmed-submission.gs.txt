@@ -1,0 +1,47 @@
+/**
+ * STAGED ONLY. Add to existing quiz/practice Apps Script project.
+ * In doPost, immediately after JSON payload validation and BEFORE existing visit/quiz branches:
+ * if (data.receiptToken && /เรื่องที่\s*3(?!\d)/.test(String(data.work || '')) &&
+ *     (data.submissionType === 'visit' || data.submissionType === 'quiz')) return vb3SaveConfirmed_(data);
+ * doGet already serves quizReceipt via getLesson2QuizReceipt_.
+ * This reuses its cache key/callback without changing lesson 1 or 2 routes.
+ */
+function vb3SaveConfirmed_(data) {
+ const token=lesson2QuizReceiptToken_(data.receiptToken);
+ if(!token)throw new Error('รหัสยืนยันไม่ถูกต้อง');
+ const cache=CacheService.getScriptCache(),key='lesson2quiz:'+token;
+ const prior=cache.get(key);
+ if(prior)return ContentService.createTextOutput(prior).setMimeType(ContentService.MimeType.JSON);
+ let result;
+ try {
+  const index=vbIdentityIndex_();
+  const person=vbIdentityMatch_(index,String(data.class||'').trim(),String(data.name||'').trim(),data.no,data.studentId);
+  if(!String(data.studentId||'').trim()||!person)throw new Error('ชื่อ ห้อง และเลขประจำตัวไม่ตรงกับทะเบียน');
+  const normalized=Object.assign({},data,{name:person[3],no:person[1]});
+  if(data.submissionType==='quiz'){
+   result=JSON.parse(saveQuizSubmission_(normalized).getContent());
+   if(result.code==='ALREADY_SUBMITTED')result={success:true,alreadySubmitted:true};
+  }else{
+   if(data.status!=='ตรวจคำตอบแล้ว')throw new Error('ต้องส่งคำตอบครบก่อน');
+   for(let i=1;i<=10;i++)if(!String(data['q'+i]||'').trim())throw new Error('คำตอบไม่ครบ 10 ข้อ');
+   const sheet=SpreadsheetApp.getActiveSpreadsheet().getSheetByName('บันทึกการเข้าแบบฝึกออนไลน์');
+   if(!sheet)throw new Error('ไม่พบแหล่งรับคำตอบ');
+   const rows=sheet.getLastRow()>1?sheet.getRange(2,1,sheet.getLastRow()-1,19).getDisplayValues():[];
+   const existing=rows.some(r=>r[1]===data.class&&r[2]===String(person[1])&&r[3]===person[3]&&r[4]==='เรื่องที่ 3'&&r[6]==='ตรวจคำตอบแล้ว'&&r.slice(9,19).every(Boolean));
+   result=existing?{success:true,alreadySubmitted:true}:JSON.parse(savePracticeVisit_(normalized).getContent());
+  }
+  if(result.success)SpreadsheetApp.flush();
+ }catch(error){result={success:false,message:String(error.message||error)};}
+ const json=JSON.stringify(result);cache.put(key,json,21600);
+ return ContentService.createTextOutput(json).setMimeType(ContentService.MimeType.JSON);
+}
+/*
+ * Existing worksheet/Mind Map project: extend identity checking to lesson 3:
+ * BEFORE:
+ * const identity = (submissionKind === 'ใบงาน' || String(lesson) === '2') ? vbIdentityIndex_() : null;
+ * AFTER:
+ * const identity = (submissionKind === 'ใบงาน' || ['2','3'].includes(String(lesson))) ? vbIdentityIndex_() : null;
+ * Do not change scoring, sheet columns, existing student data, doGet receipt callback,
+ * or the 1-attempt Mind Map / 2-attempt worksheet limits.
+ * Deploy backend first, verify receipts, then publish the frontends.
+ */
